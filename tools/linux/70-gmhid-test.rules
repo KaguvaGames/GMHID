@@ -1,0 +1,2 @@
+# For the virtual device of virtual_hid.py only (test; put it in /run/udev/rules.d, which a reboot empties).
+KERNEL=="hidraw*", KERNELS=="*:F055:4831.*", TAG+="uaccess"

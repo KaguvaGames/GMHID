@@ -1,0 +1,10 @@
+{
+  "$GMScript":"v1",
+  "%Name":"GMHID_web",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"GMHID_web",
+  "parent":{"name":"GMHID","path":"folders/GMHID.yy",},
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

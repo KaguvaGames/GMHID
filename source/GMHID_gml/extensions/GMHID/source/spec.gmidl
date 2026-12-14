@@ -1,0 +1,319 @@
+[gml_api]
+module GMHID;
+
+// GMHID: generic HID devices (USB and Bluetooth) for GameMaker: gamepads, joysticks, wheels, custom controllers,
+// LED and display boards, barcode scanners, data loggers... anything that speaks the HID protocol.
+//
+// Windows, macOS, Linux: hidapi 0.16.0 (Windows hid.dll, macOS IOHIDManager, Linux hidraw). Android: the USB host API
+// (USB HID devices only; the player allows each device once, hid_request_access). HTML5: WebHID (Chrome, Edge and
+// Opera on desktop; the player picks the device in the browser's chooser, hid_request_access). iOS: not supported
+// (every call returns its "nothing" value, hid_is_supported() is false).
+//
+// Flow: hid_enumerate() -> (hid_request_access() on Android / HTML5) -> hid_open() / hid_open_path() -> read input
+// reports with hid_read() / hid_read_timeout() into a buffer, or hid_read_start() to read in the background and be
+// told in the callback -> hid_write() output reports, hid_get/send_feature_report() -> hid_close().
+//
+// Reports follow hidapi's rules everywhere: the first byte of a written report (hid_write, hid_send_*_report) is its
+// report ID, 0 when the device does not use numbered reports. Read input reports start with the report ID only when
+// the device uses numbered reports. Feature / input reports you get start with the report ID you asked for.
+//
+// Handles are integers > 0. Functions that create one return it or a negative HidError; functions that change
+// something return an HidError (Ok = 0) or a byte count. hid_last_error() explains the last failure.
+// Callbacks run on the game thread at the start of the next frame, with an HidEvent struct.
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------------------------------------------------
+
+[global, bind = typed_gml]
+enum HidError : int32
+{
+    Ok = 0,
+    InvalidHandle = -1,      // not an open handle (never opened, or closed)
+    InvalidArgument = -2,    // a bad value: offset / size outside the buffer, empty path, bad report id...
+    NotFound = -3,           // no such device (unplugged, or no device matches the ids / path)
+    AccessDenied = -4,       // no permission: Android / HTML5 need hid_request_access, Linux needs a udev rule, or
+                             // the OS keeps the device for itself (keyboards and mice on Windows and macOS)
+    OpenFailed = -5,         // the device is there but could not be opened
+    IoFailed = -6,           // a read, write or report transfer failed
+    Disconnected = -7,       // the device was unplugged (the handle stays valid until hid_close)
+    Unsupported = -8,        // this platform or device cannot do it (e.g. hid_get_feature_report on HTML5)
+    Busy = -9,               // e.g. hid_read while hid_read_start is delivering reports, or a request already waiting
+    BufferTooSmall = -10,    // the report does not fit in the space you gave
+    NotReady = -11,          // HTML5: the device is still opening (wait for the Opened event)
+    NoActivity = -100        // Android: the game's activity is not there (yet)
+}
+
+[global, bind = typed_gml]
+enum HidBusType : int32
+{
+    Unknown = 0,
+    Usb = 1,
+    Bluetooth = 2,           // Bluetooth Classic and Bluetooth LE
+    I2c = 3,
+    Spi = 4,
+    Virtual = 5              // a device made by software (uhid, VHF)
+}
+
+[global, bind = typed_gml]
+enum HidEventType : int32
+{
+    Opened = 0,              // the handle is ready (right after hid_open on desktop / Android; HTML5 opens later)
+    Input = 1,               // hid_read_start: an input report arrived (Events: data, size, report_id; Queue: size =
+                             // reports waiting)
+    Closed = 2,              // the device went away (unplugged / switched off). The handle stays valid until hid_close
+    Error = 3,               // something failed after the call returned (error, message): an HTML5 open or write,
+                             // a background read
+    FeatureReport = 4,       // hid_request_feature_report: the report you asked for (data, size, report_id), or error
+    DeviceAdded = 5,         // hid_watch: a device appeared (device = its HidDeviceInfo)
+    DeviceRemoved = 6        // hid_watch: a device went away (device = its last HidDeviceInfo)
+}
+
+// hid_read_start: how reports reach the game
+[global, bind = typed_gml]
+enum HidReadMode : int32
+{
+    Events = 0,              // every report comes as its own Input event, its bytes in event.data
+    Queue = 1                // reports wait in a queue for hid_read / hid_read_timeout (into a buffer); an Input event
+                             // (size = reports waiting) says when the queue stops being empty
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Structs
+// ---------------------------------------------------------------------------------------------------------------------
+
+// One HID interface of a device (a device with several interfaces / top-level collections is listed once for each)
+[global]
+class `[[HidDeviceInfo]]` prototype Object
+{
+    // What hid_open_path takes. Platform-specific: a Windows device path, "DevSrvsID:4294968106" on macOS,
+    // "/dev/hidraw3" on Linux, "/dev/bus/usb/001/004:0" (device:interface) on Android, "webhid:2" on HTML5
+    [field] property path : string { get; set; }
+    // USB vendor id and product id (0x054C / 0x09CC is a PlayStation 4 controller)
+    [field] property vendor_id : int32 { get; set; }
+    [field] property product_id : int32 { get; set; }
+    // The device's serial number ("" when it has none, or the platform does not give it)
+    [field] property serial_number : string { get; set; }
+    // Device release number in binary-coded decimal (0x0100 = 1.00)
+    [field] property release_number : int32 { get; set; }
+    [field] property manufacturer : string { get; set; }
+    [field] property product : string { get; set; }
+    // The interface's top-level collection: usage page 0x01 (Generic Desktop) with usage 0x04 joystick,
+    // 0x05 gamepad, 0x06 keyboard, 0x02 mouse; 0xFF00-0xFFFF vendor-defined. 0 when unknown
+    [field] property usage_page : int32 { get; set; }
+    [field] property usage : int32 { get; set; }
+    // USB interface number, -1 when not USB / unknown
+    [field] property interface_number : int32 { get; set; }
+    [field, type_hint = `HidBusType`]
+    property bus_type : gmval { get; set; }
+    // false when the game must first call hid_request_access (Android, HTML5) or Linux has no udev rule for the device;
+    // always true on Windows and macOS
+    [field] property has_access : bool { get; set; }
+}
+
+// The callback's only argument
+[global]
+class `[[HidEvent]]` prototype Object
+{
+    [field, type_hint = `HidEventType`]
+    property type : gmval { get; set; }
+    // The handle the event is about (0 for hid_watch events)
+    [field] property handle : int32 { get; set; }
+    // Error / Closed / FeatureReport: an HidError (Ok when nothing went wrong)
+    [field] property error : int32 { get; set; }
+    // Error / Closed: what happened, in words
+    [field] property message : string { get; set; }
+    // Input: the report ID (the first byte of data) when the device uses numbered reports, else 0.
+    // FeatureReport: the report ID you asked for
+    [field] property report_id : int32 { get; set; }
+    // Input / FeatureReport: the number of bytes in data. Input in Queue mode: the number of reports waiting
+    [field] property size : int32 { get; set; }
+    // Input / FeatureReport: the report's bytes (numbers 0-255), laid out like hid_read / hid_get_feature_report
+    [field, type_hint = `real[]`]
+    property data : array { get; set; }
+    // Opened / DeviceAdded / DeviceRemoved: the device
+    [field, type_hint = `HidDeviceInfo?`]
+    property device : gmval { get; set; }
+}
+
+// hid_request_access's callback argument
+[global]
+class `[[HidAccessResult]]` prototype Object
+{
+    // true when at least one device can now be opened
+    [field] property success : bool { get; set; }
+    // Ok, or why nothing was granted (AccessDenied: the player said no / closed the chooser)
+    [field] property error : int32 { get; set; }
+    [field] property message : string { get; set; }
+    // The devices the game can open now: the ones just allowed and the ones allowed before
+    [field, type_hint = `HidDeviceInfo[]`]
+    property devices : gmval { get; set; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// General
+// ---------------------------------------------------------------------------------------------------------------------
+
+// "GMHID 1.0.0 (hidapi 0.16.0, windows)", "... (Android USB host)", "... (HTML5 WebHID)"
+[global, bind = typed_gml]
+function hid_get_version() : string;
+
+// What the last call that failed said (the same text an Error event carries)
+[global, bind = typed_gml]
+function hid_last_error() : string;
+
+// false where HID cannot work: iOS, browsers without WebHID (Firefox, Safari, mobile browsers), Android devices
+// without USB host support
+[global, bind = typed_gml]
+function hid_is_supported() : bool;
+
+// Closes every handle, stops hid_watch and drops every callback. Called at game end by itself.
+[global, finish_fn, bind = typed_gml]
+function hid_shutdown() : unit;
+
+// How many handles are open (for leak checks)
+[global, bind = typed_gml]
+function hid_get_open_count() : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Finding devices
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Every HID interface the game can see, filtered by vendor_id / product_id (0 = any). Returns an array of
+// HidDeviceInfo (empty when there are none).
+// Android: every attached USB HID device, also those not allowed yet (has_access false). HTML5: only devices the
+// player has already allowed (WebHID lets a page see nothing else).
+[global, bind = typed_gml, type_hint = `HidDeviceInfo[]`]
+function hid_enumerate(vendor_id : int32, product_id : int32) : gmval;
+
+// Hot-plug: callback(event) gets DeviceAdded / DeviceRemoved (event.device) whenever a device appears or goes.
+// Desktop checks the device list every interval_ms (100-10000; 0 = 1000); Android and HTML5 get system events and
+// ignore it. Devices already there when you call it are not reported. Calling it again replaces the callback.
+[global, bind = typed_gml]
+function hid_watch(callback : func, interval_ms : int32) : int32;
+
+// Stops hid_watch
+[global, bind = typed_gml]
+function hid_unwatch() : int32;
+
+// Android: asks the player to allow every attached HID device that matches (0 = any) and is not allowed yet, one
+// system dialog per device. HTML5: opens the browser's device chooser filtered by the ids and usage (0 = any); it
+// must come from a click / tap / key press (call it in that input's event, not frames later). Desktop: nothing to
+// ask. callback(HidAccessResult) is always called exactly once. Returns Ok, Busy (a request is already waiting) or
+// an error the callback also gets.
+[global, bind = typed_gml]
+function hid_request_access(vendor_id : int32, product_id : int32, usage_page : int32, usage : int32, callback : func) : int32;
+
+// true when hid_open_path(path) is allowed (always on Windows and macOS; Linux: with a udev rule; Android / HTML5: after hid_request_access)
+[global, bind = typed_gml]
+function hid_has_access(path : string) : bool;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Opening and closing
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Opens the first device with these ids (serial_number "" = any). callback(event) gets this handle's events:
+// Opened, Input (after hid_read_start), FeatureReport, Closed, Error. Returns the handle or a negative HidError.
+[global, bind = typed_gml]
+function hid_open(vendor_id : int32, product_id : int32, serial_number : string, callback : func) : int32;
+
+// Opens one interface by its HidDeviceInfo.path. Same callback and return as hid_open.
+[global, bind = typed_gml]
+function hid_open_path(path : string, callback : func) : int32;
+
+// Closes the handle (stops hid_read_start, releases the device and the callback). Safe after an unplug.
+[global, bind = typed_gml]
+function hid_close(handle : int32) : int32;
+
+// true while the handle is open and its device is still there
+[global, bind = typed_gml]
+function hid_is_open(handle : int32) : bool;
+
+// The open device's HidDeviceInfo (usage_page / usage filled in from its report descriptor where the list could not),
+// or undefined for a bad handle
+[global, bind = typed_gml, type_hint = `HidDeviceInfo?`]
+function hid_get_device_info(handle : int32) : gmval;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reading input reports
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Non-blocking mode (the default for every new handle: true): hid_read returns 0 at once when no report is waiting.
+// Blocking mode: hid_read waits until a report arrives, freezing the game until then (prefer hid_read_timeout).
+[global, bind = typed_gml]
+function hid_set_nonblocking(handle : int32, nonblocking : bool) : int32;
+
+// Reads the next input report into buffer at offset (at most size bytes). Returns its length, 0 when none is waiting
+// (non-blocking mode), or a negative HidError. A report longer than size is cut to size.
+[global, bind = typed_gml]
+function hid_read(handle : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// Same as hid_read, waiting at most timeout_ms for a report (0 = don't wait; -1 = wait forever).
+// HTML5 cannot wait: it returns what has already arrived.
+[global, bind = typed_gml]
+function hid_read_timeout(handle : int32, [type_hint = buffer] buffer, offset : int32, size : int32, timeout_ms : int32) : int32;
+
+// Reads input reports in the background so nothing waits, and tells the handle's callback with Input events.
+// mode Events: every report is an Input event with its bytes in data (as hid_read gives them); hid_read returns Busy.
+// mode Queue: reports wait in a queue of queue_size reports (1-4096, 0 = 256; when full the oldest is dropped) and
+// hid_read / hid_read_timeout take them from it into your buffer. An Input event (size = reports waiting, no data)
+// comes when the queue stops being empty: read until hid_read returns 0, the next report sends a new event.
+// Calling it again changes the mode. Returns Ok or an HidError.
+[global, bind = typed_gml]
+function hid_read_start(handle : int32, [type_hint = `HidReadMode`] mode : int32, queue_size : int32) : int32;
+
+// Stops hid_read_start: hid_read reads the device again (a Queue mode queue is emptied)
+[global, bind = typed_gml]
+function hid_read_stop(handle : int32) : int32;
+
+// How many reports the Queue mode dropped because the game did not read them in time (since the handle opened)
+[global, bind = typed_gml]
+function hid_get_dropped_count(handle : int32) : int32;
+
+// The device's input report buffer (desktop): Windows 2-512 (default 64), macOS 1-1024 (default 30); Linux,
+// Android and HTML5 accept and ignore it. A bigger buffer keeps fast devices from losing reports between two reads.
+[global, bind = typed_gml]
+function hid_set_input_buffers(handle : int32, count : int32) : int32;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Writing and reports
+// ---------------------------------------------------------------------------------------------------------------------
+
+// Sends an output report: size bytes from buffer at offset, the first byte being the report ID (0 = unnumbered).
+// Uses the interrupt OUT endpoint when the device has one, else a control transfer. Returns the bytes sent or a
+// negative HidError. HTML5: sending is asynchronous, so it returns size and a failure arrives as an Error event.
+[global, bind = typed_gml]
+function hid_write(handle : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// Same as hid_write, always over the control endpoint (SET_REPORT). Some devices only take output reports this way.
+[global, bind = typed_gml]
+function hid_send_output_report(handle : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// Sends a feature report (first byte = report ID). Returns the bytes sent or a negative HidError.
+// HTML5: asynchronous like hid_write.
+[global, bind = typed_gml]
+function hid_send_feature_report(handle : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// Gets feature report report_id into buffer at offset: the first byte is the report ID, then the data. Returns the
+// length (report ID byte included) or a negative HidError. Not on HTML5 (Unsupported): use hid_request_feature_report.
+[global, bind = typed_gml]
+function hid_get_feature_report(handle : int32, report_id : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// Asks for feature report report_id (at most max_size bytes, report ID byte included; 0 = 4096); it arrives as a
+// FeatureReport event (data, size, report_id, error). Works on every platform, HTML5 included. Returns Ok or an
+// HidError (then no event comes).
+[global, bind = typed_gml]
+function hid_request_feature_report(handle : int32, report_id : int32, max_size : int32) : int32;
+
+// Gets input report report_id over the control endpoint (GET_REPORT), like hid_get_feature_report. Not on HTML5.
+[global, bind = typed_gml]
+function hid_get_input_report(handle : int32, report_id : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// The device's report descriptor (what its reports contain) into buffer at offset. Returns its length or a negative
+// HidError. Windows rebuilds it from the driver's data (equivalent, not always byte-identical). Not on HTML5.
+[global, bind = typed_gml]
+function hid_get_report_descriptor(handle : int32, [type_hint = buffer] buffer, offset : int32, size : int32) : int32;
+
+// A USB string descriptor by index ("" when it fails: see hid_last_error). Not on HTML5.
+[global, bind = typed_gml]
+function hid_get_indexed_string(handle : int32, index : int32) : string;

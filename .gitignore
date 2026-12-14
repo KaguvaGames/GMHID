@@ -1,0 +1,6 @@
+# build trees (CMake, Igor)
+**/out/
+**/output/
+source/GMHID_gml/extensions/GMHID/source/build/
+*.user
+.vs/

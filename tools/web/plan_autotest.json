@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {"until": "GMHID: RESULT", "timeout": 90000},
+    {"shot": "tests"},
+    {"eval": "JSON.stringify({hid: !!navigator.hid, secure: window.isSecureContext, devices: GMHID_state.devices.length, handles: Object.keys(GMHID_state.handles).length, watch: !!GMHID_state.watch, lastError: GMHID_state.lastError})"}
+  ]
+}
