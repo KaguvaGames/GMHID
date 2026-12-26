@@ -19,6 +19,20 @@ report IDs).
 | HTML5 | WebHID (`GMHID.js`): Chrome, Edge, Opera on desktop, https or localhost | yes | **52 passed**, 0 failed, 1 skipped in headless Edge (no device can be granted there) |
 | iOS | not supported (iOS gives apps no generic HID access) | - | - |
 
+## When to use it
+
+**A good choice for:**
+
+- Wheels, button boxes and home-made USB boards that GameMaker's gamepad functions don't know.
+- Sending messages back to a device, such as lights, small screens or settings.
+- Browser games in Chrome, Edge or Opera on a computer that talk to a special device.
+
+**Better with something else:**
+
+- Normal controllers: GameMaker's gamepad functions already read buttons and sticks, also over Bluetooth on Android.
+- Gyro, touchpads and trigger effects of known controllers: GMSDLGamepad does that without raw messages.
+- iPhones, or Linux players who can't change a system rule: iOS has no access, and Linux needs a rule file for each device.
+
 ## Quick start
 
 ```gml
