@@ -268,10 +268,10 @@ From `source/GMHID_gml/extensions/GMHID/source`:
 
 ## Support
 
-GMHID is free, also in games that you sell (see the licence). If it helps your game, you can support Kaguva Games
+GMHID is free, also in games that you sell (see the licence). If it helps your game, you can support Kaguva
 on Ko-fi: https://ko-fi.com/kaguva. Tips pay for new extensions and test devices. They are never required.
 
 ## Licence
 
-GMHID: free to use, also in games you sell. Your game's credits must say "Uses GMHID by Kaguva Games". See [LICENSE](LICENSE).
+GMHID: free to use, also in games you sell. Your game's credits must say "Uses GMHID by Kaguva". See [LICENSE](LICENSE).
 hidapi: used under its BSD-style licence (see `THIRD_PARTY_NOTICES.md`).
